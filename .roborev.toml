@@ -19,6 +19,9 @@ cocina is a curated knowledgebase: every published fact must trace to a credited
   content could become published data without the quote check and review, and any fetch
   that ignores robots.txt or a noai opt-out. The one approved exception is Wikidata's Action API
   (www.wikidata.org/w/api.php) in pipeline/cocina/wikidata.py; flag it being widened.
+- /mcp is public and unauthenticated: flag anything that lets it write, or drops its request
+  limits. /review decisions must require a signed-in email on the REVIEWERS allowlist, and the
+  secret key must stay server-side.
 - Simplicity is a goal. Prefer the standard library and platform features; don't ask for
   abstractions, config or layers the code doesn't need yet. Deliberate shortcuts carry a
   `ponytail:` comment naming their ceiling; don't flag those unless the ceiling is already hit.
