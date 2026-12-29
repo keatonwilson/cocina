@@ -191,7 +191,8 @@ def sites(p: dict) -> int:
                 for s in (ev["source"] for ev in p["evidence"])})
 
 
-def split(proposals: list[dict], flags: list, rejected: dict[tuple[str, str], str]) -> tuple[list[int], dict[int, str]]:
+def split(proposals: list[dict], flags: list, rejected: dict[tuple[str, str], str],
+          retired: set[int] = frozenset()) -> tuple[list[int], dict[int, str]]:
     """(accept, {proposal: reason to reject it}): every proposal gets one or the other.
 
     Rejected: unsupported; a new claim restating a fact a person took down (rejected:
@@ -209,8 +210,10 @@ def split(proposals: list[dict], flags: list, rejected: dict[tuple[str, str], st
         if f.kind != "conflict":
             reject[f.proposal] = f"{f.kind}: {f.why}"
             continue
-        live = [a for a in f.against if not a.startswith("R")]   # a rejected fact contradicts nothing
-        if claim["predicate"] in HISTORY or (f.against and not live):
+        against = [a.strip().upper() for a in f.against]   # free text from the model: "p5", "12"
+        against = [f"#{a}" if a.isdigit() else a for a in against]
+        live = [a for a in against if not a.startswith("R")]   # a rejected fact contradicts nothing
+        if claim["predicate"] in HISTORY or (against and not live):
             continue
         ids = {int(a[1:]) for a in live if a.startswith("#") and a[1:].isdigit()} & by_id.keys()
         others = {o for o in ids - {f.proposal} if by_id[o].get("claim")}
@@ -218,12 +221,17 @@ def split(proposals: list[dict], flags: list, rejected: dict[tuple[str, str], st
         if not others or len(others) < len(ids - {f.proposal}) or any(a.startswith("P") for a in live):
             reject[f.proposal] = f"conflict: {f.why}"
         for o in others:
+            if by_id[o]["claim"][0]["predicate"] in HISTORY:   # never weighed, whichever side was flagged
+                continue
             rivals[f.proposal].add(o)
             rivals[o].add(f.proposal)
     for p in proposals:
         c = (p.get("claim") or [None])[0]
         if c and (c["predicate"], norm(c["value"])) in rejected:
             reject[p["id"]] = rejected[(c["predicate"], norm(c["value"]))]
+        # Support for a claim retired meanwhile would be accepted unserved; rejected, research can bring it back
+        if not c and any((ev.get("claim") or {}).get("id") in retired for ev in p["evidence"]):
+            reject[p["id"]] = "stale: its claim was retired"
     # Weighed after the outright rejections, so a proposal already out beats nothing
     out = set(reject)
     for pid, others in rivals.items():
@@ -365,6 +373,7 @@ def _auto_claims(ai: anthropic.Anthropic, ent: dict, proposals: list[dict], name
     audited = {i for p in all_rows(lambda: db().table("proposal").select("retires").eq("decided_by", "audit")
                                    .eq("status", "accepted").not_.is_("retires", "null").order("id"))
                for i in p["retires"]}
+    retired = {c["id"] for c in decided if c["status"] == "retired"}
     down = taken_down(decided, audited)
     rejected = {(c["predicate"], norm(c["value"])): f"conflict: restates R{c['id']}, {_why_down(c)}" for c in down}
     decided = [c for c in decided if c["status"] == "published" or c in down]   # what the model sees as R
@@ -377,7 +386,7 @@ def _auto_claims(ai: anthropic.Anthropic, ent: dict, proposals: list[dict], name
     out, cost = _check(ai, AUTO_SYSTEM, _facts(ent, decided, proposals), Verdict)
     if out is None:
         return _failed(ent["slug"], cost)
-    accept, reject = split(proposals, [*out.flags, *clashes], rejected)
+    accept, reject = split(proposals, [*out.flags, *clashes], rejected, retired)
     _publish(ent["slug"], accept, reject, cost)
 
 

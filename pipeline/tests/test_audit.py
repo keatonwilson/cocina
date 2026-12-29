@@ -104,6 +104,9 @@ def test_a_claim_is_requoted_only_by_words_on_the_page_that_pass_the_check(monke
     assert requote(None, ent, claim, TEXT) == ("topped with asiento", 0.02)
     answers(Quote(quote="topped with asiento"), no)
     assert requote(None, ent, claim, TEXT)[0] is None
+    disputed = Verdict(flags=[Flag(proposal=0, kind="conflict", why="disputed")])
+    answers(Quote(quote="topped with asiento"), disputed)
+    assert requote(None, ent, {"predicate": "originates_in", "value": "Oaxaca"}, TEXT)[0] == "topped with asiento"
     answers(Quote(quote="smothered in asiento"))          # invented: never reaches the check
     assert requote(None, ent, claim, TEXT)[0] is None
     answers(None)                                          # a failed call is not "no wording"

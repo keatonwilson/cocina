@@ -131,6 +131,11 @@ begin
   where id = p_id;
 end $$;
 
+-- Links left pointing at entities retired before this: any write to those claims' quotes is refused
+update public.claim c set object_id = null
+from public.entity e
+where e.id = c.object_id and e.status = 'retired' and c.status in ('proposed', 'published');
+
 -- Retires left waiting for a person, which nothing shows any more: closed as the auditor's,
 -- so its next run judges those quotes afresh
 update public.proposal set status = 'rejected', decided_by = 'audit', decided_at = now(),

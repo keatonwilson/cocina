@@ -34,7 +34,7 @@ from cocina.article import sentences
 from cocina.db import all_rows, client as db
 from cocina.fetch import Skipped, fetch_page
 from cocina.research import PAGE_CHARS, quote_found
-from cocina.review import AUTO_SYSTEM, Verdict, _check, _facts
+from cocina.review import AUTO_SYSTEM, Verdict, _check, _facts, split
 
 # ponytail: counts checks, not weeks; a hand-run audit between weekly ones brings death sooner
 DEAD_AFTER = 3   # failed checks in a row
@@ -115,7 +115,8 @@ def requote(ai, ent: dict, claim: dict, text: str) -> tuple[str | None, float]:
     verdict, c = _check(ai, AUTO_SYSTEM, _facts(ent, [], [p]), Verdict)
     if verdict is None:
         raise RuntimeError("requote check: refused or unparsed")
-    return (None if verdict.flags else out.quote), round(cost + c, 4)
+    # Judged as auto-review would: a disputed origin or history the page states still holds
+    return (out.quote if split([p], verdict.flags, {})[0] else None), round(cost + c, 4)
 
 
 @cache

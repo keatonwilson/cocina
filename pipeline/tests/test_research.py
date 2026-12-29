@@ -145,6 +145,15 @@ def test_disagreeing_origins_publish_side_by_side():
     assert split(ps, [flag(1, "unsupported")], {})[0] == [2]
 
 
+def test_ids_are_read_loosely_history_is_never_weighed_and_retired_claims_take_no_support():
+    two = proposal(1, hosts=("a.com", "b.com"))
+    assert split([two, proposal(12)], [flag(1, "conflict", " 12")], {})[0] == [1]    # two sites beat one
+    note, history = proposal(1, "note"), proposal(2, "history_note")
+    assert split([note, history], [flag(1, "conflict", "#2")], {})[0] == [1, 2]
+    more = {"id": 7, "claim": [], "evidence": [{"claim": {"id": 3}, "source": {"url": "https://a.com/p"}}]}
+    assert split([more], [], {}, {3})[0] == []
+
+
 def test_a_writeup_must_cite_its_card_and_not_copy_its_quotes():
     from cocina.write import problems
     card = {"claims": [
