@@ -266,9 +266,11 @@ def propose(entity: dict, pages: list[dict], meta: dict, claims: list[dict], run
     return made
 
 
-def research(slug: str) -> dict:
+def research(slug: str, focus: str = "") -> dict:
     ai = anthropic.Anthropic(timeout=600, max_retries=1)
     entity = db().table("entity").select("*").eq("slug", slug).single().execute().data
+    if focus:  # steers both the search and the extraction hint
+        entity["note"] = f"{entity.get('note') or ''}\nFocus on: {focus}. Ignore other senses of the name.".strip()
     aliases = [a["text"] for a in db().table("alias").select("text").eq("entity_id", entity["id"])
                .in_("status", ["proposed", "published"]).execute().data
                if norm(a["text"]) != norm(entity["name"])]
@@ -279,7 +281,7 @@ def research(slug: str) -> dict:
     errors, cost, proposals = [], 0.0, 0
 
     try:
-        urls, c = find_urls(ai, search_prompt(entity, aliases))
+        urls, c = find_urls(ai, search_prompt(entity, aliases) + (f"\nFocus on: {focus}." if focus else ""))
         cost += c
         pages = []
         for url in urls:
@@ -333,8 +335,10 @@ def _bare(page: dict) -> SimpleNamespace:
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("slugs", nargs="+")
-    for s in ap.parse_args().slugs:
+    ap.add_argument("--focus", default="", help="the sense to research, e.g. 'cuero in Michoacán carnitas'")
+    args = ap.parse_args()
+    for s in args.slugs:
         try:
-            print(research(s))
+            print(research(s, args.focus))
         except Exception as e:  # keep going through a list; the run_log has the details
             print(f"{s}: failed: {e!r}", file=sys.stderr)

@@ -16,9 +16,8 @@ flowchart LR
   research["research<br/>web search · fetch · extract"] -->|quote check| proposals[(proposals)]
   wikidata["wikidata<br/>English and Spanish names"] --> proposals
   proposals --> auto{"review --auto"}
-  auto -->|uncontested| published[(published)]
-  auto -->|flagged| human["a person<br/>web inbox or terminal"]
-  human -->|accept| published
+  auto -->|holds up| published[(published)]
+  auto -->|doesn't| rejected[(rejected)]
   published --> write["write<br/>cited writeups"] --> auto
   published --> reads["cards() · MCP server · snapshots"]
 ```
@@ -29,12 +28,13 @@ flowchart LR
    - cocina fetches them itself. It respects `robots.txt` and `noai` opt-outs.
    - Claude then extracts claims, each with an exact quote.
    - A claim is dropped unless its quote appears word for word on the page that was fetched.
-3. **Auto-review.** Claude checks each entity's proposals against its published facts and against each other. It flags a proposal whose quote doesn't actually state it, or that contradicts another fact. Code also catches, whatever the model says:
-   - a fact a person rejected or retired, if research proposes it again;
-   - a name that belongs to another entry.
+3. **Auto-review.** Claude checks each entity's proposals against its published facts and against each other, and decides every one:
+   - a quote that doesn't clearly state its claim is rejected;
+   - sources disagreeing on an origin or history are published side by side;
+   - on anything else a published fact stands, and between two proposals the one with more sources wins (a tie publishes neither).
 
-   A quote that plainly doesn't state its claim (it says something else, or the reverse) is rejected outright, as is a restated rejected fact or a "kind of taco" name; conflicts between sources and judgement calls are flagged for a person; everything else is published.
-4. **People** decide what's flagged, in the web inbox (`/review`) or the terminal, and can retire anything already published.
+   Code also rejects, whatever the model says, a fact a person rejected or retired and a name that belongs to another entry.
+4. **People** can retire anything already published, and write and publish the articles.
 5. **Writeups.**
    - Claude writes 2–4 sentences from an entity's published claims only.
    - Code refuses any sentence that cites nothing, cites a claim the entity doesn't have, or copies 8 or more consecutive words of a quote.
@@ -75,8 +75,8 @@ cd ../app && pnpm install
 | `python -m cocina.research <slug>…` | Search, fetch, extract and quote-check, then write proposals (about $0.17 an entity) |
 | `python -m cocina.wikidata <slug>… \| --all` | Other English and Spanish names from Wikidata (CC0) |
 | `python -m cocina.write <slug>… \| --all` | Cited writeups from published claims (about $0.005 each, plus about $0.002 to auto-review) |
-| `python -m cocina.review --auto` | Publishes uncontested proposals and flags the rest |
-| `python -m cocina.review` | A person decides what's open, in the terminal |
+| `python -m cocina.review --auto` | Publishes the proposals that hold up and rejects the rest |
+| `python -m cocina.review` | A person decides anything left open, in the terminal |
 | `python -m cocina.retire <ids> \| --entity slug [--into slug] --why …` | Takes published claims, or a duplicate entity, down |
 | `python -m cocina.gaps [--dry-run]` | Researches the foods cartoTaco's concierge had no entry for (daily in Actions, capped at 5 entities and $2 a run) |
 | `python -m cocina.snapshot [--release]` | Writes the JSONL snapshot, and optionally a GitHub release |

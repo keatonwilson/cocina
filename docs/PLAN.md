@@ -114,6 +114,13 @@ RLS: anon reads published rows, plus `source` and `creator`. `proposal`, `run_lo
 
 The live knowledgebase holds 78 foods, 1327 claims, 73 writeups and 5 articles (2026-11-09) (the last snapshot, `kb-2026.10.28.2`, had 76, 1271 and 71; the evals pin it). 86 flagged proposals wait in the inbox: source conflicts and judgement calls.
 
+## Less review (2026-12-29)
+
+The owner was deciding too much by hand (101 open), so these replace the rules under "Auditor" and auto-review below:
+- A quote that doesn't clearly state its claim is rejected, borderline or not (the owner had rejected 73% of those).
+- Disagreeing origins and histories publish side by side. Other conflicts: the published fact stands; between proposals more sites wins, a tie publishes neither.
+- The auditor re-quotes a claim whose last quote is gone, or retires it (migration 008). This was the "re-quoting" step.
+
 ## Phase 2, as built: curation and coverage
 
 - **Coverage.** Every seeded entity was researched (82 runs, about $14), and auto-review published about 1200 proposals. Six names turned up nothing to propose; they look like individual spots' names for their own specials: caramelo, el-pueblito-burrito, razurados, taco-hass, tacontento and toritos. They stay proposed and out of every read.

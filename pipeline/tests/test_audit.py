@@ -2,9 +2,12 @@
 
 from email.message import Message
 
-from cocina import fetch
-from cocina.audit import check, decide, kind
+import pytest
+
+from cocina import audit, fetch
+from cocina.audit import Quote, check, decide, kind, requote
 from cocina.fetch import Skipped
+from cocina.review import Flag, Verdict
 
 TEXT = "Memelas are thick oval masa cakes from Oaxaca, pinched at the edge and topped with asiento."
 OLD = {"text": TEXT, "content_hash": "old", "fetched_at": "2026-10-25T00:00:00+00:00"}
@@ -83,7 +86,29 @@ def test_a_site_that_is_down_is_not_refusing_us(monkeypatch):
 
 
 def test_a_claim_loses_a_quote_alone_only_when_another_backs_it():
-    gone = {10: [QUOTES[0]], 11: [QUOTES[1]], 12: [{"evidence": 3, "claim": 12, "quote": "…"}]}
-    auto, person = decide(gone, backing={10: 1}, skip={12})
-    assert auto == {10: [QUOTES[0]]}     # retired now: the claim keeps another credited quote
-    assert person == {11: [QUOTES[1]]}   # its last quote: a person decides; 12 was kept before
+    gone = {10: [QUOTES[0]], 11: [QUOTES[1]]}
+    backed, lost = decide(gone | {12: [QUOTES[0]]}, backing={10: 1}, kept={12})   # 12: a person kept it
+    assert backed == {10: [QUOTES[0]]}   # the claim keeps another credited quote
+    assert lost == {11: [QUOTES[1]]}     # its last quote: re-quoted or retired
+
+
+def test_a_claim_is_requoted_only_by_words_on_the_page_that_pass_the_check(monkeypatch):
+    ent, claim = {"name": "Memela", "kind": "dish"}, {"predicate": "uses", "value": "asiento"}
+
+    def answers(*replies):
+        it = iter(replies)
+        monkeypatch.setattr(audit, "_check", lambda *a: (next(it), 0.01))
+
+    ok, no = Verdict(flags=[]), Verdict(flags=[Flag(proposal=0, kind="unsupported", why="not said")])
+    answers(Quote(quote="topped with asiento"), ok)
+    assert requote(None, ent, claim, TEXT) == ("topped with asiento", 0.02)
+    answers(Quote(quote="topped with asiento"), no)
+    assert requote(None, ent, claim, TEXT)[0] is None
+    disputed = Verdict(flags=[Flag(proposal=0, kind="conflict", why="disputed")])
+    answers(Quote(quote="topped with asiento"), disputed)
+    assert requote(None, ent, {"predicate": "originates_in", "value": "Oaxaca"}, TEXT)[0] == "topped with asiento"
+    answers(Quote(quote="smothered in asiento"))          # invented: never reaches the check
+    assert requote(None, ent, claim, TEXT)[0] is None
+    answers(None)                                          # a failed call is not "no wording"
+    with pytest.raises(RuntimeError):
+        requote(None, ent, claim, TEXT)

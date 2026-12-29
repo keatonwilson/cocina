@@ -1,10 +1,9 @@
 name: Auditor
 
 # Weekly: re-fetch every page a published quote cites and re-check each quote
-# (python -m cocina.audit). No model calls. A quote gone from its page is retired
-# when its claim keeps another; a claim left with none waits for a person
-# (python -m cocina.review). This repo is public, so the job prints counts only;
-# the URLs and reasons are in the run's run_log row.
+# (python -m cocina.audit). A claim whose last quote is gone is re-quoted from the
+# page or retired; writeups that cited a retired claim are then rewritten. This repo
+# is public, so the job prints counts only; the URLs and reasons are in run_log.
 on:
   schedule:
     - cron: '47 14 * * 0'   # Sundays, 07:47 in Tucson
@@ -30,8 +29,9 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt
-      - run: python -m cocina.audit
+      - run: python -m cocina.audit && python -m cocina.review --auto && python -m cocina.write --all && python -m cocina.review --auto
         env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           COCINA_SUPABASE_URL: ${{ vars.COCINA_SUPABASE_URL }}
           COCINA_SUPABASE_SERVICE_KEY: ${{ secrets.COCINA_SUPABASE_SERVICE_KEY }}
       # The inbox's sign-in settings live in the dashboard; fail if they drift (issue #1)

@@ -4,15 +4,15 @@
     python -m cocina.review [--entity chavindeca] [--kind dish]
 
 --auto: Claude checks each entity's open proposals against its published facts and
-each other. A proposal whose quotes clearly don't state it is rejected; one that can't be
-true alongside another fact, or is a judgement call, is flagged for a human; the rest go
-through accept_proposal, so the citation rules still decide. --recheck re-judges what is
-already flagged (it can reject, never accept). A writeup (cocina.write) is checked sentence by sentence
+each other, and decides every one. A proposal whose quotes don't state it is rejected (a
+better quote may bring the fact back). Sources disagreeing on an origin or history publish
+side by side; on anything else the published fact stands, and between proposals the one
+with more sites wins (a tie publishes neither). The rest go through accept_proposal, so the
+citation rules still decide. A writeup (cocina.write) is checked sentence by sentence
 against the claims it cites. Articles (phase 3) stay human-only.
 
 In the terminal: a accept · r reject (asks why) · s skip · o open the sources · q quit.
-The auditor's claim retires come first (a retire · r keep: it isn't proposed again), after
-the article quotes its last run found gone from their pages.
+The article quotes the last audit found gone from their pages are listed first.
 """
 
 import argparse
@@ -27,7 +27,6 @@ import anthropic
 from pydantic import BaseModel
 
 from functools import partial
-from types import SimpleNamespace
 
 from cocina.db import all_rows, client as db, fold, norm
 from cocina.research import FALLBACK, MODEL, _cost
@@ -49,8 +48,6 @@ def credit(src: dict) -> str:
 
 
 def show(p: dict, n: int, total: int) -> list[str]:
-    if p.get("retires"):
-        return _show_retire(p, n, total)
     if p.get("writeup"):
         return _show_writeup(p, n, total)
     claim = (p["claim"] or [None])[0]
@@ -95,37 +92,6 @@ def _show_writeup(p: dict, n: int, total: int) -> list[str]:
     return urls
 
 
-def audit_retires(entity: str | None = None, kind: str | None = None) -> list[dict]:
-    """Open claim retires (the auditor's), each with its claims and their quotes."""
-    rows = (db().table("proposal").select("id, author, rationale, retires, retires_evidence")
-            .eq("status", "open").eq("op", "retire").not_.is_("retires", "null").order("id").execute().data)
-    out = []
-    for p in rows:
-        p["claims"] = (db().table("claim").select(
-            "id, predicate, value, entity:entity!claim_entity_id_fkey(slug, name, kind), "
-            "evidence(id, quote, source(title, url, publisher, published_on, source_creator(creator(name))))")
-            .in_("id", p["retires"]).execute().data)
-        e = p["claims"][0]["entity"] if p["claims"] else {}
-        if (not entity or e.get("slug") == entity) and (not kind or e.get("kind") == kind):
-            out.append(p)
-    return out
-
-
-def _show_retire(p: dict, n: int, total: int) -> list[str]:
-    gone, urls = set(p["retires_evidence"] or []), []
-    for c in p["claims"]:
-        e = c["entity"]
-        print(f"\n[{n}/{total}] {e['name']} ({e['kind']}) · {c['predicate']} = \"{c['value']}\" · take it down?")
-        print(f"  {p['author']} · {p['rationale'] or ''}")
-        for ev in c["evidence"]:
-            if ev["id"] in gone:
-                print(f"  gone: \"{ev['quote']}\"")
-                print(f"     — {credit(ev['source'])}")
-                print(f"       {ev['source'].get('url') or ''}")
-                urls += [ev["source"]["url"]] if ev["source"].get("url") else []
-    return urls
-
-
 def article_notes() -> None:
     """The article quotes the last audit found gone from their pages: a person fixes them in `article edit`."""
     last = (db().table("run_log").select("started_at, errors").eq("agent", "audit").not_.is_("finished_at", "null")
@@ -160,39 +126,37 @@ def open_proposals(entity: str | None = None, kind: str | None = None) -> list[d
             and (not kind or about(p).get("kind") == kind)]
 
 
-AUTO_SYSTEM = """You check proposed facts about a Mexican food before they publish without a human \
-reading them. Each proposal (#id) states one fact and quotes the pages that support it; published \
+AUTO_SYSTEM = """You check proposed facts about a Mexican food before they publish. No human reads \
+them. Each proposal (#id) states one fact and quotes the pages that support it; published \
 facts (P id) are already in the knowledgebase; a human rejected the facts marked R id, for the \
 reason given.
 
 Flag a proposal only when:
 - unsupported: none of its quotes states the fact. The quote is real, but says something else, \
-only hints at it, or is about a different food.
+only hints at it, says the reverse, states only part of it, is one cook's choice (a \
+substitution) rather than a fact about the dish, or is about a different food, including \
+another food that goes by the same name. A quote that only implies the fact, or that a \
+careful editor could read either way, is unsupported too.
 - conflict: it can't be true alongside another fact listed, published or proposed: "uses corn \
 tortilla" against "uses flour tortilla", or sources that disagree on where a food was born (one \
 credits Puebla, another credits Mexico City as the place it began, or a quote calls the origin \
 disputed). Facts that can all be true at once (several ingredients, regional variants, a second \
 name, a place inside another place such as Mexico City and Mexico, or several places of origin that \
 together make up the region a food comes from, such as Puebla, Hidalgo and Guerrero for a dish of \
-central Mexico) are not conflicts. Flag every proposal on each side of a conflict. A \
-proposal that restates a rejected fact conflicts with it.
+central Mexico) are not conflicts. Flag every proposal on each side of a conflict.
+- restates: it says what a rejected fact (R id) says, in other words. A proposal that only \
+contradicts a rejected fact is fine: it may be the correction.
 
-For an unsupported proposal, set `borderline` true only when a careful editor could reasonably \
-read the quote as stating the fact. A quote that says the reverse (X is a variant of Y, for "Y is \
-a variant of X"), states only part of the fact, is about another food, or is one cook's choice \
-(a substitution) rather than a fact about the dish is not borderline: those are rejected without \
-a person. Every borderline flag, and every conflict, waits for a person. Never output a flag for \
-a proposal you find acceptable.
-
-Flag nothing else; everything you don't flag is published. `why` is one sentence naming the other \
-facts (#id, P id or R id) involved."""
+Never output a flag for a proposal you find acceptable. Everything you don't flag is published. \
+`why` is one sentence. `against` lists the facts a conflict or restatement is with, each written as its id \
+("#12", "P5" or "R3"); it is empty for an unsupported flag."""
 
 
 class Flag(BaseModel):
     proposal: int
-    kind: Literal["unsupported", "conflict"]
+    kind: Literal["unsupported", "conflict", "restates"]
     why: str
-    borderline: bool
+    against: list[str] = []
 
 
 class Verdict(BaseModel):
@@ -218,35 +182,66 @@ class WriteupCheck(BaseModel):
     problems: list[Problem]
 
 
-def split(proposals: list[dict], flags: list, rejected: dict[tuple[str, str], str],
-          recheck: bool = False) -> tuple[list[int], dict[int, str], dict[int, str]]:
-    """(accept, {proposal: flag for a person}, {proposal: reason to reject it}).
+HISTORY = {"originates_in", "history_note"}   # sources that disagree here publish side by side
 
-    Rejected without a person: an unsupported proposal the model calls not borderline, a code flag
-    marked clear (a "kind of taco" name), and a new claim restating a fact a person rejected
-    or retired (rejected: (predicate, norm(value)) → reason), whatever the model says. Every
-    other flag waits for a person, conflicts always. A flag naming an id we didn't send is
-    ignored. recheck: judge already-flagged proposals too, but never accept one; unless it
-    can be rejected, a person still decides it."""
-    was_flagged = {p["id"] for p in proposals if p.get("flag")}
-    asked = {p["id"] for p in proposals} - (set() if recheck else was_flagged)
-    flag: dict[int, str] = {}
+
+def sites(p: dict) -> int:
+    """How many sites or works back a proposal."""
+    return len({urlsplit(s["url"]).netloc.removeprefix("www.") if s.get("url") else s.get("publisher") or s.get("title")
+                for s in (ev["source"] for ev in p["evidence"])})
+
+
+def split(proposals: list[dict], flags: list, rejected: dict[tuple[str, str], str],
+          retired: set[int] = frozenset()) -> tuple[list[int], dict[int, str]]:
+    """(accept, {proposal: reason to reject it}): every proposal gets one or the other.
+
+    Rejected: unsupported; a new claim restating a fact a person took down (rejected:
+    (predicate, norm(value)) → reason, or a `restates` flag); and, outside origin and
+    history, one in conflict with a published fact, or with a proposal backed by as many
+    sites or more. A flag naming an id we didn't send is ignored."""
+    by_id = {p["id"]: p for p in proposals}
+    flags = [f for f in flags if f.proposal in by_id]
     reject: dict[int, str] = {}
-    for f in flags:   # later entries win: code flags come after the model's
-        if f.proposal not in asked:
+    rivals: dict[int, set[int]] = defaultdict(set)
+    for f in flags:
+        claim = (by_id[f.proposal].get("claim") or [None])[0]
+        if f.kind != "unsupported" and not claim:
+            continue   # another source for a published claim: it only has to state it
+        if f.kind != "conflict":
+            reject[f.proposal] = f"{f.kind}: {f.why}"
             continue
-        clear = getattr(f, "clear", False) or (f.kind == "unsupported" and not getattr(f, "borderline", True))
-        flag.pop(f.proposal, None)
-        reject.pop(f.proposal, None)
-        (reject if clear else flag)[f.proposal] = f"{f.kind}: {f.why}"
+        against = [a.strip().upper() for a in f.against]   # free text from the model: "p5", "12"
+        against = [f"#{a}" if a.isdigit() else a for a in against]
+        live = [a for a in against if not a.startswith("R")]   # a rejected fact contradicts nothing
+        if claim["predicate"] in HISTORY or (against and not live):
+            continue
+        ids = {int(a[1:]) for a in live if a.startswith("#") and a[1:].isdigit()} & by_id.keys()
+        others = {o for o in ids - {f.proposal} if by_id[o].get("claim")}
+        # An `#id` with no new claim is another source for a published fact, which stands
+        if not others or len(others) < len(ids - {f.proposal}) or any(a.startswith("P") for a in live):
+            reject[f.proposal] = f"conflict: {f.why}"
+        for o in others:
+            if by_id[o]["claim"][0]["predicate"] in HISTORY:   # never weighed, whichever side was flagged
+                continue
+            rivals[f.proposal].add(o)
+            rivals[o].add(f.proposal)
     for p in proposals:
         c = (p.get("claim") or [None])[0]
-        if p["id"] in asked and c and (c["predicate"], norm(c["value"])) in rejected:
-            flag.pop(p["id"], None)
+        if c and (c["predicate"], norm(c["value"])) in rejected:
             reject[p["id"]] = rejected[(c["predicate"], norm(c["value"]))]
-    accept = [p["id"] for p in proposals
-              if p["id"] in asked - was_flagged and p["id"] not in flag and p["id"] not in reject]
-    return accept, flag, reject
+        # Support for a claim retired meanwhile would be accepted unserved; rejected, research can bring it back
+        if not c and any((ev.get("claim") or {}).get("id") in retired for ev in p["evidence"]):
+            reject[p["id"]] = "stale: its claim was retired"
+    # Weighed after the outright rejections, so a proposal already out beats nothing
+    out = set(reject)
+    for pid, others in rivals.items():
+        c = (by_id[pid].get("claim") or [None])[0]
+        if pid in out or not c or c["predicate"] in HISTORY:
+            continue
+        best = max((sites(by_id[o]) for o in others - out), default=0)
+        if best >= sites(by_id[pid]):
+            reject[pid] = "conflict: another proposal has as many sources or more"
+    return [pid for pid in by_id if pid not in reject], reject
 
 
 def name_clash(value: str, own: str, others: dict[str, set[str]], family: bool = False) -> str | None:
@@ -293,11 +288,12 @@ def _facts(ent: dict, decided: list[dict], proposals: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def taken_down(decided: list[dict]) -> list[dict]:
+def taken_down(decided: list[dict], audited: set[int] = frozenset()) -> list[dict]:
     """The claims a person took down: retired, or rejected by someone other than auto-review.
     Auto-review's own rejections were about one quote, not the fact, so a later proposal of
-    the same fact (with a better quote) is judged afresh rather than blocked."""
-    return [c for c in decided if c["status"] == "retired"
+    the same fact (with a better quote) is judged afresh rather than blocked. The same goes for
+    `audited`: claims the auditor retired because their quote left the page."""
+    return [c for c in decided if (c["status"] == "retired" and c["id"] not in audited)
             or (c["status"] == "rejected" and (c["proposal"] or {}).get("decided_by") != "auto-review")]
 
 
@@ -306,9 +302,7 @@ def _why_down(c: dict) -> str:
     return "retired by a reviewer" if c["status"] == "retired" else f"rejected: {(c['proposal'] or {}).get('reason')}"
 
 
-def auto_review(entity: str | None = None, recheck: bool = False) -> None:
-    """recheck: also re-judge claim proposals already flagged, rejecting the clear-cut ones
-    (it never accepts a flagged proposal)."""
+def auto_review(entity: str | None = None) -> None:
     ai = anthropic.Anthropic(timeout=600, max_retries=1)
     by_entity: dict[int, list[dict]] = {}
     writeups = []
@@ -318,11 +312,9 @@ def auto_review(entity: str | None = None, recheck: bool = False) -> None:
         elif _target(p):
             by_entity.setdefault(about(p)["id"], []).append(p)
     # Claims first: a writeup only cites what is already published
-    # An entity whose open proposals are all flagged has nothing new to judge (they wait for a human)
     names = _all_names() if by_entity else {}
-    jobs = [(partial(_auto_claims, names=names, recheck=recheck), about(ps[0]), ps)
-            for ps in by_entity.values() if recheck or any(not p.get("flag") for p in ps)]
-    jobs += [(_auto_writeup, about(p), [p]) for p in writeups if not p.get("flag")]
+    jobs = [(partial(_auto_claims, names=names), about(ps[0]), ps) for ps in by_entity.values()]
+    jobs += [(_auto_writeup, about(p), [p]) for p in writeups]
     for job, ent, proposals in jobs:
         try:
             job(ai, ent, proposals)
@@ -349,14 +341,10 @@ def _check(ai: anthropic.Anthropic, system: str, content: str, schema) -> tuple[
     return (resp.parsed_output if ok else None), round(_cost(resp.usage), 4)
 
 
-def _publish(label: str, accept: list[int], flags: dict[int, str], cost: float,
-             reject: dict[int, str] | None = None) -> None:
-    """Reject what is clearly wrong, store the flags, accept the rest through the gate, log the run."""
-    reject = reject or {}
+def _publish(label: str, accept: list[int], reject: dict[int, str], cost: float) -> None:
+    """Reject what doesn't hold up, accept the rest through the gate, log the run."""
     for pid, why in reject.items():   # the reason goes back to the agent; auto-review's own rejections don't block the fact (a better quote may return)
         db().rpc("reject_proposal", {"p_id": pid, "p_reviewer": "auto-review", "p_reason": why}).execute()
-    for pid, why in flags.items():
-        db().table("proposal").update({"flag": why}).eq("id", pid).execute()
     refused = []
     for pid in accept:
         try:
@@ -366,10 +354,8 @@ def _publish(label: str, accept: list[int], flags: dict[int, str], cost: float,
     db().table("run_log").insert({"agent": "auto-review", "cost_usd": cost,
                                   "proposals": len(accept) - len(refused),
                                   "errors": [{"refused": r} for r in refused]}).execute()
-    print(f"{label}: {len(accept) - len(refused)} accepted, {len(reject)} rejected, {len(flags)} flagged for you, "
+    print(f"{label}: {len(accept) - len(refused)} accepted, {len(reject)} rejected, "
           f"{len(refused)} refused · ${cost:.3f}")
-    for pid, why in flags.items():
-        print(f"  #{pid} {why}")
     for r in refused:
         print(f"  refused {r}")
 
@@ -380,26 +366,28 @@ def _failed(label: str, cost: float) -> None:
                                   "errors": [{"error": f"{label}: refused or unparsed"}]}).execute()
 
 
-def _auto_claims(ai: anthropic.Anthropic, ent: dict, proposals: list[dict], names: dict[str, set[str]],
-                 recheck: bool = False) -> None:
+def _auto_claims(ai: anthropic.Anthropic, ent: dict, proposals: list[dict], names: dict[str, set[str]]) -> None:
     decided = (db().table("claim").select("id, predicate, value, status, proposal(reason, decided_by)")
                .eq("entity_id", ent["id"]).in_("status", ["published", "rejected", "retired"]).execute().data)
     # A fact a person took down (rejected or retired) never comes back on its own
-    down = taken_down(decided)
+    audited = {i for p in all_rows(lambda: db().table("proposal").select("retires").eq("decided_by", "audit")
+                                   .eq("status", "accepted").not_.is_("retires", "null").order("id"))
+               for i in p["retires"]}
+    retired = {c["id"] for c in decided if c["status"] == "retired"}
+    down = taken_down(decided, audited)
     rejected = {(c["predicate"], norm(c["value"])): f"conflict: restates R{c['id']}, {_why_down(c)}" for c in down}
     decided = [c for c in decided if c["status"] == "published" or c in down]   # what the model sees as R
     others = {n: slugs - {ent["slug"]} for n, slugs in names.items() if slugs - {ent["slug"]}}
-    # A "kind of taco" name is clearly not another name; a name another entity uses may be shared: a person decides
-    clashes = [SimpleNamespace(proposal=p["id"], kind="conflict", why=why, clear=why.startswith("names a kind of"))
+    # A name that belongs to another entity, or names a kind of this one, is not another name
+    clashes = [Flag(proposal=p["id"], kind="conflict", why=why)
                for p in proposals
                if (c := (p.get("claim") or [None])[0]) and c["predicate"] == "also_known_as"
                and (why := name_clash(c["value"], ent["name"], others, family=ent["kind"] == "menu_category"))]
     out, cost = _check(ai, AUTO_SYSTEM, _facts(ent, decided, proposals), Verdict)
     if out is None:
         return _failed(ent["slug"], cost)
-    # A name that belongs to another entity is flagged whatever the model says (later flags win)
-    accept, flags, reject = split(proposals, [*out.flags, *clashes], rejected, recheck)
-    _publish(ent["slug"], accept, flags, cost, reject)
+    accept, reject = split(proposals, [*out.flags, *clashes], rejected, retired)
+    _publish(ent["slug"], accept, reject, cost)
 
 
 def writeup_text(w: dict, facts: dict[int, dict]) -> str:
@@ -424,12 +412,12 @@ def _auto_writeup(ai: anthropic.Anthropic, ent: dict, proposals: list[dict]) -> 
     facts = _cited(w)
     label = f"{ent['slug']} (writeup)"
     gone = sorted({cid for s in w["sentences"] for cid in s["claims"]} - set(facts))
-    if gone:  # the gate would refuse it: say why instead
+    if gone:  # the gate would refuse it
         return _publish(label, [], {p["id"]: f"stale: cites claims that are no longer published: {gone}"}, 0)
     out, cost = _check(ai, AUTO_WRITEUP_SYSTEM, writeup_text(w, facts), WriteupCheck)
     if out is None:
         return _failed(label, cost)
-    if out.problems:
+    if out.problems:   # `write --all` tries again
         why = "unsupported: " + "; ".join(f"S{x.sentence}: {x.why}" for x in out.problems)
         return _publish(label, [], {p["id"]: why}, cost)
     _publish(label, [p["id"]], {}, cost)
@@ -439,13 +427,12 @@ def review(entity: str | None, kind: str | None) -> None:
     who = os.getenv("COCINA_REVIEWER") or getpass.getuser()
     if not entity and not kind:
         article_notes()
-    rows = audit_retires(entity, kind) + open_proposals(entity, kind)
+    rows = open_proposals(entity, kind)
     done = {"accepted": 0, "rejected": 0, "skipped": 0}
     for n, p in enumerate(rows, 1):
         urls = show(p, n, len(rows))
         while True:
-            key = input("  a retire · r keep · s skip · o open · q quit > " if p.get("retires") else
-                        "  a accept · r reject · s skip · o open · q quit > ").strip().lower()
+            key = input("  a accept · r reject · s skip · o open · q quit > ").strip().lower()
             if key == "o":
                 for u in urls:
                     webbrowser.open(u)
@@ -457,7 +444,7 @@ def review(entity: str | None, kind: str | None) -> None:
                 except Exception as e:  # a citation rule refused it: say which and move on
                     print(f"  refused: {getattr(e, 'message', e)}")
             elif key == "r":
-                reason = input("  why? ").strip() or ("kept by a person" if p.get("retires") else "no reason given")
+                reason = input("  why? ").strip() or "no reason given"
                 db().rpc("reject_proposal", {"p_id": p["id"], "p_reviewer": who, "p_reason": reason}).execute()
                 done["rejected"] += 1
             elif key == "s":
@@ -475,7 +462,6 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--entity")
     ap.add_argument("--kind")
-    ap.add_argument("--auto", action="store_true", help="publish uncontested proposals, flag the rest")
-    ap.add_argument("--recheck", action="store_true", help="with --auto: re-judge flagged claims, rejecting clear-cut ones")
+    ap.add_argument("--auto", action="store_true", help="publish the proposals that hold up, reject the rest")
     a = ap.parse_args()
-    auto_review(a.entity, a.recheck) if a.auto else review(a.entity, a.kind)
+    auto_review(a.entity) if a.auto else review(a.entity, a.kind)
