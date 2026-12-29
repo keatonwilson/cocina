@@ -1,7 +1,7 @@
 -- The auditor's retires: a quote, or a claim whose last quote is gone, without a person.
 -- Auto-review can't take a claim down. Run: supabase test db
 begin;
-select plan(10);
+select plan(15);
 
 create function pg_temp.committed(sql text) returns void language plpgsql as $$
 begin
@@ -63,6 +63,21 @@ insert into proposal (op, author, rationale, retires)
 values ('retire', 'audit', 'c-masa', array[(select id from claim where value = 'masa')]);
 select reject_proposal((select id from proposal where rationale = 'c-masa'), 'tester', 'still true');
 select is((select status::text from claim where value = 'masa'), 'published', 'a kept claim stays published');
+
+-- A new wording for masa's remaining quote
+insert into proposal (op, author, rationale, requote_evidence, requote)
+values ('change', 'audit', 'r-masa', pg_temp.quote('masa', 'https://example.com/b'), 'memelas are masa');
+select throws_like(pg_temp.accept('r-masa', 'auto-review'), '%rewords a quote%', 'auto-review can''t reword a quote');
+select lives_ok(pg_temp.accept('r-masa', 'audit'), 'the auditor can');
+select is((select quote from evidence where id = pg_temp.quote('masa', 'https://example.com/b')), 'memelas are masa',
+  'the quote is reworded');
+
+-- The auditor takes the last claim: the entity waits for new sources rather than being retired
+insert into proposal (op, author, rationale, retires, retires_evidence)
+values ('retire', 'audit', 'c-last', array[(select id from claim where value = 'masa')],
+        array[pg_temp.quote('masa', 'https://example.com/b')]);
+select lives_ok(pg_temp.accept('c-last', 'audit'), 'the auditor retires the last claim');
+select is((select status::text from entity where slug = 'memela'), 'proposed', 'its entity is proposed again');
 
 select * from finish();
 rollback;

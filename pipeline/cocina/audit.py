@@ -209,7 +209,11 @@ def audit(dry_run: bool) -> None:
                           .in_("claim_id", list(gone)).eq("status", "published").order("id")):
             if e["id"] not in out and credited(e["source_id"]):
                 backing[e["claim_id"]] = backing.get(e["claim_id"], 0) + 1
+    keeps = all_rows(lambda: db().table("proposal").select("retires").eq("author", "audit").eq("status", "rejected")
+                     .neq("decided_by", "audit").not_.is_("retires", "null").order("id"))
     auto, lost = decide(gone, backing)
+    kept_claims = {c for p in keeps for c in p["retires"]}   # a person said to keep these
+    lost = {c: qs for c, qs in lost.items() if c not in kept_claims}
 
     retired = accepted = requoted = taken = 0
     backed_quotes = sum(map(len, auto.values()))
@@ -228,9 +232,15 @@ def audit(dry_run: bool) -> None:
                         if found:
                             break
             if found:   # one quote per (claim, source), so the row is reworded; the old words go to run_log
-                db().table("evidence").update({"quote": found, "fetched_at": now}).eq("id", q["evidence"]).execute()
-                log.append({"claim": cid, "requoted": q["evidence"], "was": q["quote"], "url": q["url"]})
+                p = db().table("proposal").insert({"op": "change", "author": "audit",
+                                                   "rationale": f"reworded on {q['url']}; was: {q['quote']}",
+                                                   "requote_evidence": q["evidence"],
+                                                   "requote": found}).execute().data[0]
+                _accept(p["id"])
+                # The stored copy lacks the new words: no hash, so the next run re-reads the page
+                db().table("source").update({"content_hash": None}).eq("id", q["source"]).execute()
                 requoted += 1
+                accepted += 1
                 qs = [x for x in qs if x["evidence"] != q["evidence"]]
                 if not qs:
                     continue

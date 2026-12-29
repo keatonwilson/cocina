@@ -1,5 +1,9 @@
 -- The auditor may now retire a claim: one whose last quote is gone from its page and has
 -- no new wording there (python -m cocina.audit). Auto-review and the drafter still can't.
+-- A new wording for a quote that left its page: the row (one per claim and source) is
+-- reworded by accepting a proposal, which keeps the old words in its rationale
+alter table public.proposal add column requote_evidence bigint, add column requote text;
+
 create or replace function public.accept_proposal(p_id bigint, p_reviewer text) returns void
 language plpgsql as $$
 declare
@@ -22,6 +26,9 @@ begin
   -- A person takes a claim down, or the auditor when its last quote is gone from its page
   if p_reviewer in ('auto-review', 'draft') and coalesce(cardinality(p.retires), 0) > 0 then
     raise exception 'proposal % retires claims: only a person does that', p_id;
+  end if;
+  if p.requote is not null and p_reviewer in ('auto-review', 'draft') then
+    raise exception 'proposal % rewords a quote: auto-review and the drafter can''t', p_id;
   end if;
   -- Nothing publishes onto an entity a person retired
   if exists (select 1 from public.entity e where e.status = 'retired' and e.id in (
@@ -64,6 +71,14 @@ begin
     and slug in (select slug from public.article where proposal_id = p_id and status = 'proposed');
   update public.article set status = 'published' where proposal_id = p_id and status = 'proposed';
 
+  if p.requote is not null then
+    update public.evidence set quote = p.requote, fetched_at = now()
+    where id = p.requote_evidence and status = 'published';
+    if not found then
+      raise exception 'proposal % rewords a quote that is not published', p_id;
+    end if;
+  end if;
+
   -- A retire takes its claims down, with the names they back. A writeup citing one
   -- stops being served (sentences_ok) until `write --all` rewrites it.
   if p.op = 'retire' then
@@ -74,14 +89,18 @@ begin
     -- An entity left with no published claim goes too, with its names and writeup.
     -- ponytail: other entities' claims linking to it keep their text; card() drops the link
     with g as (
-      update public.entity e set status = 'retired'
+      -- Emptied by the auditor, it goes back to proposed: new sourced claims bring it back
+      update public.entity e
+      set status = (case when p_reviewer = 'audit' then 'proposed' else 'retired' end)::public.kb_status
       where e.status = 'published'
         and e.id in (select entity_id from public.claim where id = any (p.retires))
         and not exists (select 1 from public.claim c where c.entity_id = e.id and c.status = 'published')
       returning e.id
     )
     select coalesce(array_agg(id), '{}') into gone from g;
-    update public.alias set status = 'retired' where entity_id = any (gone) and status = 'published';
+    update public.alias
+    set status = (case when p_reviewer = 'audit' and claim_id is null then 'proposed' else 'retired' end)::public.kb_status
+    where entity_id = any (gone) and status = 'published';
     update public.writeup set status = 'retired' where entity_id = any (gone) and status = 'published';
     -- Its open proposals are about something that no longer exists
     for stale in
@@ -91,6 +110,7 @@ begin
       union select proposal_id from public.alias where entity_id = any (gone) and status = 'proposed'
       union select proposal_id from public.writeup where entity_id = any (gone) and status = 'proposed'
     loop
+      continue when p_reviewer = 'audit';
       if exists (select 1 from public.proposal where id = stale and status = 'open') then
         perform public.reject_proposal(stale, p_reviewer, 'its entity was retired');
       end if;
