@@ -1,7 +1,7 @@
 -- The auditor's retires: a quote, or a claim whose last quote is gone, without a person.
 -- Auto-review can't take a claim down. Run: supabase test db
 begin;
-select plan(17);
+select plan(18);
 
 create function pg_temp.committed(sql text) returns void language plpgsql as $$
 begin
@@ -92,6 +92,17 @@ select is((select status::text from entity where slug = 'memela'), 'proposed', '
 select is((select object_id from claim where predicate = 'variant_of'), null, 'a claim linking to it loses the link');
 select lives_ok($$select pg_temp.committed('update evidence set fetched_at = now() where quote = ''a sope is a memela''')$$,
   'and its quote can still be verified');
+
+-- New sources bring memela back
+insert into proposal (author, rationale) values ('test', 'again');
+insert into claim (entity_id, predicate, value, proposal_id)
+select (select id from entity where slug = 'memela'), 'uses', 'lard', (select id from proposal where rationale = 'again');
+insert into evidence (claim_id, source_id, quote, proposal_id)
+select (select id from claim where value = 'lard'), (select id from source where url = 'https://example.com/b'),
+       'memelas use lard', (select id from proposal where rationale = 'again');
+select pg_temp.committed('select accept_proposal((select id from proposal where rationale = ''again''), ''tester'')');
+select is((select object_id from claim where predicate = 'variant_of'), (select id from entity where slug = 'memela'),
+  'and the link comes back with it');
 
 select * from finish();
 rollback;

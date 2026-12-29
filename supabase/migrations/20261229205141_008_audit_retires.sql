@@ -4,6 +4,9 @@
 -- reworded by accepting a proposal, which keeps the old words in its rationale
 alter table public.proposal add column requote_evidence bigint, add column requote text;
 
+-- The link a claim lost when the auditor emptied its target, restored when that is published again
+alter table public.claim add column unlinked bigint references public.entity;
+
 create or replace function public.accept_proposal(p_id bigint, p_reviewer text) returns void
 language plpgsql as $$
 declare
@@ -50,6 +53,10 @@ begin
   update public.alias set status = 'published'
   where status = 'proposed' and claim_id is null
     and entity_id in (select entity_id from public.claim where proposal_id = p_id);
+
+  -- An entity published again gets back the links it lost
+  update public.claim c set object_id = c.unlinked, unlinked = null
+  from public.entity e where e.id = c.unlinked and e.status = 'published';
 
   -- A change replaces the claim it supersedes
   with old as (
@@ -99,7 +106,8 @@ begin
     select coalesce(array_agg(id), '{}') into gone from g;
     -- Claims linking to it keep their text and lose the link: a published claim may not
     -- point at an unpublished entity, and any later write to its quotes would be refused
-    update public.claim set object_id = null where object_id = any (gone) and status in ('proposed', 'published');
+    update public.claim set unlinked = case when p_reviewer = 'audit' then object_id end, object_id = null
+    where object_id = any (gone) and status in ('proposed', 'published');
     update public.alias
     set status = (case when p_reviewer = 'audit' and claim_id is null then 'proposed' else 'retired' end)::public.kb_status
     where entity_id = any (gone) and status = 'published';
