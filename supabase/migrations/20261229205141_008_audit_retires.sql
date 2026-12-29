@@ -87,7 +87,6 @@ begin
     update public.claim set status = 'retired' where id = any (p.retires) and status = 'published';
     update public.alias set status = 'retired' where claim_id = any (p.retires) and status = 'published';
     -- An entity left with no published claim goes too, with its names and writeup.
-    -- ponytail: other entities' claims linking to it keep their text; card() drops the link
     with g as (
       -- Emptied by the auditor, it goes back to proposed: new sourced claims bring it back
       update public.entity e
@@ -98,6 +97,9 @@ begin
       returning e.id
     )
     select coalesce(array_agg(id), '{}') into gone from g;
+    -- Claims linking to it keep their text and lose the link: a published claim may not
+    -- point at an unpublished entity, and any later write to its quotes would be refused
+    update public.claim set object_id = null where object_id = any (gone) and status in ('proposed', 'published');
     update public.alias
     set status = (case when p_reviewer = 'audit' and claim_id is null then 'proposed' else 'retired' end)::public.kb_status
     where entity_id = any (gone) and status = 'published';

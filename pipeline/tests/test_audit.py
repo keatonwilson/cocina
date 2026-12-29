@@ -87,7 +87,7 @@ def test_a_site_that_is_down_is_not_refusing_us(monkeypatch):
 
 def test_a_claim_loses_a_quote_alone_only_when_another_backs_it():
     gone = {10: [QUOTES[0]], 11: [QUOTES[1]]}
-    backed, lost = decide(gone, backing={10: 1})
+    backed, lost = decide(gone | {12: [QUOTES[0]]}, backing={10: 1}, kept={12})   # 12: a person kept it
     assert backed == {10: [QUOTES[0]]}   # the claim keeps another credited quote
     assert lost == {11: [QUOTES[1]]}     # its last quote: re-quoted or retired
 

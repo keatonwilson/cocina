@@ -85,10 +85,11 @@ def check(src: dict, fetch=fetch_page) -> dict:
             **({"text": page["text"]} if gone else {})}   # where to look for new wording
 
 
-def decide(gone: dict[int, list[dict]], backing: dict[int, int]) -> tuple[dict, dict]:
-    """Split gone quotes by claim → (the claim keeps another credited quote, it keeps none)."""
+def decide(gone: dict[int, list[dict]], backing: dict[int, int], kept: set[int]) -> tuple[dict, dict]:
+    """Split gone quotes by claim → (the claim keeps another credited quote, it keeps none).
+    kept: claims a person said to keep, which the auditor leaves as they are."""
     backed = {c: qs for c, qs in gone.items() if backing.get(c)}
-    return backed, {c: qs for c, qs in gone.items() if c not in backed}
+    return backed, {c: qs for c, qs in gone.items() if c not in backed and c not in kept}
 
 
 class Quote(BaseModel):
@@ -211,9 +212,7 @@ def audit(dry_run: bool) -> None:
                 backing[e["claim_id"]] = backing.get(e["claim_id"], 0) + 1
     keeps = all_rows(lambda: db().table("proposal").select("retires").eq("author", "audit").eq("status", "rejected")
                      .neq("decided_by", "audit").not_.is_("retires", "null").order("id"))
-    auto, lost = decide(gone, backing)
-    kept_claims = {c for p in keeps for c in p["retires"]}   # a person said to keep these
-    lost = {c: qs for c, qs in lost.items() if c not in kept_claims}
+    auto, lost = decide(gone, backing, {c for p in keeps for c in p["retires"]})
 
     retired = accepted = requoted = taken = 0
     backed_quotes = sum(map(len, auto.values()))
@@ -231,7 +230,7 @@ def audit(dry_run: bool) -> None:
                         cost += c
                         if found:
                             break
-            if found:   # one quote per (claim, source), so the row is reworded; the old words go to run_log
+            if found:   # one quote per (claim, source), so the row is reworded; the old words stay in the rationale
                 p = db().table("proposal").insert({"op": "change", "author": "audit",
                                                    "rationale": f"reworded on {q['url']}; was: {q['quote']}",
                                                    "requote_evidence": q["evidence"],

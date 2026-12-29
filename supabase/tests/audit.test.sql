@@ -1,7 +1,7 @@
 -- The auditor's retires: a quote, or a claim whose last quote is gone, without a person.
 -- Auto-review can't take a claim down. Run: supabase test db
 begin;
-select plan(15);
+select plan(17);
 
 create function pg_temp.committed(sql text) returns void language plpgsql as $$
 begin
@@ -72,12 +72,26 @@ select lives_ok(pg_temp.accept('r-masa', 'audit'), 'the auditor can');
 select is((select quote from evidence where id = pg_temp.quote('masa', 'https://example.com/b')), 'memelas are masa',
   'the quote is reworded');
 
+-- Another food links to memela
+insert into entity (slug, kind, name) values ('sope', 'dish', 'Sope');
+insert into proposal (author, rationale) values ('test', 'sope');
+insert into claim (entity_id, predicate, value, object_id, proposal_id)
+select (select id from entity where slug = 'sope'), 'variant_of', 'memela',
+       (select id from entity where slug = 'memela'), (select id from proposal where rationale = 'sope');
+insert into evidence (claim_id, source_id, quote, proposal_id)
+select (select id from claim where predicate = 'variant_of'), (select id from source where url = 'https://example.com/b'),
+       'a sope is a memela', (select id from proposal where rationale = 'sope');
+select pg_temp.committed('select accept_proposal((select id from proposal where rationale = ''sope''), ''tester'')');
+
 -- The auditor takes the last claim: the entity waits for new sources rather than being retired
 insert into proposal (op, author, rationale, retires, retires_evidence)
 values ('retire', 'audit', 'c-last', array[(select id from claim where value = 'masa')],
         array[pg_temp.quote('masa', 'https://example.com/b')]);
 select lives_ok(pg_temp.accept('c-last', 'audit'), 'the auditor retires the last claim');
 select is((select status::text from entity where slug = 'memela'), 'proposed', 'its entity is proposed again');
+select is((select object_id from claim where predicate = 'variant_of'), null, 'a claim linking to it loses the link');
+select lives_ok($$select pg_temp.committed('update evidence set fetched_at = now() where quote = ''a sope is a memela''')$$,
+  'and its quote can still be verified');
 
 select * from finish();
 rollback;
