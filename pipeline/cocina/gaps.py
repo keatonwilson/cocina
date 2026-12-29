@@ -9,7 +9,7 @@ over published and proposed entries), asks Claude whether each is a Mexican food
 and of which kind, then seeds, researches, auto-reviews and writes up the rest,
 most 👎'd and most asked first, until --max entities or --budget dollars. What
 the cap leaves over goes first next run. Publishing still goes through
-auto-review: whatever it flags waits for a person.
+auto-review, which rejects what doesn't hold up.
 
 The Actions log is public, so stdout carries counts and the slugs added; the
 names and reasons go to this run's run_log row (agent `gaps`, service role only).

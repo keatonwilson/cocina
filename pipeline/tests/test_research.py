@@ -8,6 +8,7 @@ import pytest
 from cocina import fetch
 from cocina.fetch import html_to_text
 from cocina.research import group_claims, quote_found
+from cocina.review import Flag, split, taken_down
 
 PAGE = """Chavindecas come from Chavinda, Michoacán.\nThey are two corn tortillas
 with meat and cheese, elsewhere called “sincronizadas”."""
@@ -101,41 +102,47 @@ def test_a_redirect_is_followed_only_where_robots_allows(monkeypatch):
     assert fetch._Polite().redirect_request(req, None, 302, "Found", Message(), "https://ok.example/b")
 
 
-def test_auto_review_accepts_only_what_it_was_asked_about_and_did_not_flag():
-    from types import SimpleNamespace as Flag
-
-    from cocina.review import split
-    claim = lambda value: [{"predicate": "uses", "value": value}]  # noqa: E731
-    proposals = [{"id": 1, "claim": claim("cheese")}, {"id": 2, "claim": claim("ham")},
-                 {"id": 3, "claim": claim("salsa"), "flag": "conflict: an earlier run"},
-                 {"id": 4, "claim": claim("Tortilla de Maíz")}, {"id": 5, "claim": [], "evidence": []}]
-    flags = [Flag(proposal=2, kind="conflict", why="corn vs flour (P9)"),
-             Flag(proposal=3, kind="unsupported", why="re-flagged"),
-             Flag(proposal=99, kind="unsupported", why="an id we never sent")]
-    rejected = {("uses", "tortilla de maiz"): "conflict: restates R7"}   # the model missed this one
-    accept, flag, reject = split(proposals, flags, rejected)
-    assert accept == [1, 5]                               # 3 still waits for a human
-    assert flag == {2: "conflict: corn vs flour (P9)"}    # 99 ignored
-    assert reject == {4: "conflict: restates R7"}         # a person already said no
+def proposal(pid, predicate="uses", value="x", hosts=("a.com",)):
+    return {"id": pid, "claim": [{"predicate": predicate, "value": value}],
+            "evidence": [{"source": {"url": f"https://{h}/p"}} for h in hosts]}
 
 
-def test_auto_review_rejects_only_the_clear_cut_and_recheck_never_accepts():
-    from types import SimpleNamespace as Flag
+def flag(pid, kind="conflict", *against):
+    return Flag(proposal=pid, kind=kind, why="w", against=list(against))
 
-    from cocina.review import split
-    claim = lambda value: [{"predicate": "variant_of", "value": value}]  # noqa: E731
-    proposals = [{"id": 1, "claim": claim("barbacoa")}, {"id": 2, "claim": claim("fajita")},
-                 {"id": 3, "claim": claim("pozole")}, {"id": 4, "claim": claim("mole"), "flag": "unsupported: old"},
-                 {"id": 5, "claim": claim("tinga"), "flag": "conflict: old"}]
-    flags = [Flag(proposal=1, kind="unsupported", why="the quote says the reverse", borderline=False),
-             Flag(proposal=2, kind="unsupported", why="it nearly says so", borderline=True),
-             Flag(proposal=3, kind="conflict", why="two origins", borderline=False),    # conflicts: a person
-             Flag(proposal=4, kind="unsupported", why="about another food", borderline=False)]
-    accept, flag, reject = split(proposals, flags, {})
-    assert (accept, sorted(flag), sorted(reject)) == ([], [2, 3], [1])                 # 4, 5: already flagged
-    accept, flag, reject = split(proposals, flags, {}, recheck=True)
-    assert sorted(reject) == [1, 4] and sorted(flag) == [2, 3]
-    assert accept == []                                    # 5 wasn't re-flagged, but recheck never accepts it
+
+def test_auto_review_decides_every_proposal():
+    ps = [proposal(1), proposal(2), proposal(3, value="Gone")]
+    flags = [flag(2, "unsupported"), flag(99, "unsupported")]     # an id we didn't send is ignored
+    accept, reject = split(ps, flags, {("uses", "gone"): "restates R1"})
+    assert accept == [1] and set(reject) == {2, 3}
+
+
+def test_more_sites_win_a_conflict_and_a_tie_publishes_neither():
+    two = proposal(1, hosts=("a.com", "b.com"))
+    assert split([two, proposal(2)], [flag(2, "conflict", "#1")], {})[0] == [1]    # one side flagged is enough
+    assert split([proposal(1), proposal(2)], [flag(1, "conflict", "#2"), flag(2, "conflict", "#1")], {})[0] == []
+    same_site = proposal(1, hosts=("a.com", "www.a.com"))
+    assert split([same_site, proposal(2)], [flag(1, "conflict", "#2")], {})[0] == []
+    # a published fact stands; an unsupported rival beats nothing
+    assert split([two], [flag(1, "conflict", "P5")], {})[0] == []
+    assert split([two, proposal(2)], [flag(1, "unsupported"), flag(2, "conflict", "#1")], {})[0] == [2]
+
+
+def test_a_correction_publishes_and_another_source_counts_as_the_published_fact():
+    assert split([proposal(1)], [flag(1, "conflict", "R3")], {})[0] == [1]
+    more = {"id": 7, "claim": [], "evidence": [{"source": {"url": "https://a.com/p"}}]}
+    two = proposal(8, hosts=("b.com", "c.com"))
+    assert split([more, two], [flag(8, "conflict", "#7")], {})[0] == [7]
+    decided = [{"id": 1, "status": "retired"}, {"id": 2, "status": "retired"}]
+    assert [c["id"] for c in taken_down(decided, {2})] == [1]
+
+
+def test_disagreeing_origins_publish_side_by_side():
+    ps = [proposal(1, "originates_in", "Puebla"), proposal(2, "originates_in", "Sonora")]
+    assert split(ps, [flag(1, "conflict", "#2"), flag(2, "conflict", "#1", "P7")], {})[0] == [1, 2]
+    assert split(ps, [flag(1, "restates", "R3")], {})[0] == [2]    # never a fact a person took down
+    assert split(ps, [flag(1, "unsupported")], {})[0] == [2]
 
 
 def test_a_writeup_must_cite_its_card_and_not_copy_its_quotes():

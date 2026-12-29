@@ -1,5 +1,5 @@
--- The auditor's retires: a quote its claim doesn't need goes without a person; a claim
--- never does. Run: supabase test db
+-- The auditor's retires: a quote, or a claim whose last quote is gone, without a person.
+-- Auto-review can't take a claim down. Run: supabase test db
 begin;
 select plan(10);
 
@@ -52,8 +52,8 @@ select throws_like(pg_temp.accept('e-beans', 'audit'), '%without credited eviden
 insert into proposal (op, author, rationale, retires, retires_evidence)
 values ('retire', 'audit', 'c-beans', array[(select id from claim where value = 'beans')],
         array[pg_temp.quote('beans', 'https://example.com/a')]);
-select throws_like(pg_temp.accept('c-beans', 'audit'), '%only a person%', 'the auditor can''t retire a claim');
-select lives_ok(pg_temp.accept('c-beans', 'tester'), 'a person can');
+select throws_like(pg_temp.accept('c-beans', 'auto-review'), '%only a person%', 'auto-review can''t retire a claim');
+select lives_ok(pg_temp.accept('c-beans', 'audit'), 'the auditor can');
 select is((select status::text from claim where value = 'beans'), 'retired', 'the claim is retired');
 select is((select status::text from evidence where id = pg_temp.quote('beans', 'https://example.com/a')), 'retired',
   'with its quote');
