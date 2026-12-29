@@ -1,7 +1,7 @@
 -- The auditor's retires: a quote, or a claim whose last quote is gone, without a person.
 -- Auto-review can't take a claim down. Run: supabase test db
 begin;
-select plan(18);
+select plan(20);
 
 create function pg_temp.committed(sql text) returns void language plpgsql as $$
 begin
@@ -83,15 +83,42 @@ select (select id from claim where predicate = 'variant_of'), (select id from so
        'a sope is a memela', (select id from proposal where rationale = 'sope');
 select pg_temp.committed('select accept_proposal((select id from proposal where rationale = ''sope''), ''tester'')');
 
+-- Two more link to memela, each quoting its own creator, who can opt out
+create function pg_temp.linker(food text) returns void language plpgsql as $$
+begin
+  insert into source (url, title) values ('https://example.com/' || food, food);
+  insert into source_creator (source_id, creator_id)
+  select id, creator_id(food || ' writer') from source where url = 'https://example.com/' || food;
+  insert into entity (slug, kind, name) values (food, 'dish', food);
+  insert into proposal (author, rationale) values ('test', food);
+  insert into claim (entity_id, predicate, value, object_id, proposal_id)
+  select (select id from entity where slug = food), 'variant_of', 'memela',
+         (select id from entity where slug = 'memela'), (select id from proposal where rationale = food);
+  insert into evidence (claim_id, source_id, quote, proposal_id)
+  select (select id from claim where entity_id = (select id from entity where slug = food)),
+         (select id from source where url = 'https://example.com/' || food), 'a memela',
+         (select id from proposal where rationale = food);
+  perform accept_proposal((select id from proposal where rationale = food), 'tester');
+  set constraints all immediate;
+  set constraints all deferred;
+end $$;
+select pg_temp.linker('huarache');
+select pg_temp.linker('gordita');
+update creator set do_not_use = true where name = 'huarache writer';
+
 -- The auditor takes the last claim: the entity waits for new sources rather than being retired
 insert into proposal (op, author, rationale, retires, retires_evidence)
 values ('retire', 'audit', 'c-last', array[(select id from claim where value = 'masa')],
         array[pg_temp.quote('masa', 'https://example.com/b')]);
 select lives_ok(pg_temp.accept('c-last', 'audit'), 'the auditor retires the last claim');
 select is((select status::text from entity where slug = 'memela'), 'proposed', 'its entity is proposed again');
-select is((select object_id from claim where predicate = 'variant_of'), null, 'a claim linking to it loses the link');
+select is((select object_id from claim where predicate = 'variant_of' and entity_id = (select id from entity where slug = 'sope')), null, 'a claim linking to it loses the link');
 select lives_ok($$select pg_temp.committed('update evidence set fetched_at = now() where quote = ''a sope is a memela''')$$,
   'and its quote can still be verified');
+
+select is((select object_id from claim where entity_id = (select id from entity where slug = 'huarache')),
+  (select id from entity where slug = 'memela'), 'an uncredited claim is left as it is, and doesn''t block the retire');
+update creator set do_not_use = true where name = 'gordita writer';
 
 -- New sources bring memela back
 insert into proposal (author, rationale) values ('test', 'again');
@@ -101,8 +128,11 @@ insert into evidence (claim_id, source_id, quote, proposal_id)
 select (select id from claim where value = 'lard'), (select id from source where url = 'https://example.com/b'),
        'memelas use lard', (select id from proposal where rationale = 'again');
 select pg_temp.committed('select accept_proposal((select id from proposal where rationale = ''again''), ''tester'')');
-select is((select object_id from claim where predicate = 'variant_of'), (select id from entity where slug = 'memela'),
+select is((select object_id from claim where predicate = 'variant_of' and entity_id = (select id from entity where slug = 'sope')), (select id from entity where slug = 'memela'),
   'and the link comes back with it');
+
+select is((select object_id from claim where entity_id = (select id from entity where slug = 'gordita')), null,
+  'a link lost before its creator opted out stays off, and doesn''t block the republish');
 
 select * from finish();
 rollback;

@@ -54,9 +54,11 @@ begin
   where status = 'proposed' and claim_id is null
     and entity_id in (select entity_id from public.claim where proposal_id = p_id);
 
-  -- An entity published again gets back the links it lost
+  -- An entity published again gets back the links it lost. Not on a claim that has lost its
+  -- credit: claim_ok refuses any write to one, which would abort this accept
   update public.claim c set object_id = c.unlinked, unlinked = null
-  from public.entity e where e.id = c.unlinked and e.status = 'published';
+  from public.entity e where e.id = c.unlinked and e.status = 'published'
+    and (c.status <> 'published' or public.has_credit(c.id));
 
   -- A change replaces the claim it supersedes
   with old as (
@@ -107,7 +109,8 @@ begin
     -- Claims linking to it keep their text and lose the link: a published claim may not
     -- point at an unpublished entity, and any later write to its quotes would be refused
     update public.claim set unlinked = case when p_reviewer = 'audit' then object_id end, object_id = null
-    where object_id = any (gone) and status in ('proposed', 'published');
+    where object_id = any (gone) and status in ('proposed', 'published')
+      and (status <> 'published' or public.has_credit(id));   -- uncredited: unserved, and unwritable
     update public.alias
     set status = (case when p_reviewer = 'audit' and claim_id is null then 'proposed' else 'retired' end)::public.kb_status
     where entity_id = any (gone) and status = 'published';
@@ -134,7 +137,8 @@ end $$;
 -- Links left pointing at entities retired before this: any write to those claims' quotes is refused
 update public.claim c set object_id = null
 from public.entity e
-where e.id = c.object_id and e.status = 'retired' and c.status in ('proposed', 'published');
+where e.id = c.object_id and e.status = 'retired' and c.status in ('proposed', 'published')
+  and (c.status <> 'published' or public.has_credit(c.id));
 
 -- Retires left waiting for a person, which nothing shows any more: closed as the auditor's,
 -- so its next run judges those quotes afresh
